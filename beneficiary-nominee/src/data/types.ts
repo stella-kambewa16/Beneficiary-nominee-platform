@@ -40,7 +40,10 @@ export interface SystemUser {
   name: string
   email: string
   phone: string
+  /** Highest-privilege role, kept for existing permission checks. */
   role: UserRole
+  /** Every workflow role assigned to this user. */
+  roles: UserRole[]
   status: UserStatus
   /** Raw value read from the SharePoint `status` column. */
   sourceStatus: string
@@ -134,7 +137,7 @@ export interface UserDraft {
   name: string
   email: string
   phone: string
-  role: UserRole
+  roles: UserRole[]
   status: UserStatus
   schemeIds: string[]
 }

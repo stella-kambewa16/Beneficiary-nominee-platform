@@ -205,6 +205,20 @@ export function Layout({ route, children }: {
               </span>
             </div>
           )}
+          {demoMode ? null : (
+            <button
+              type="button"
+              className="sidebar-refresh"
+              onClick={() => void refresh()}
+              disabled={refreshing || loading}
+              title="Refresh SharePoint data"
+            >
+              <Icon name="refresh" size={13} />
+              <span className="sidebar-refresh-text">
+                {refreshing ? 'Refreshing…' : loading ? 'Loading…' : 'Refresh data'}
+              </span>
+            </button>
+          )}
         </div>
       </aside>
 

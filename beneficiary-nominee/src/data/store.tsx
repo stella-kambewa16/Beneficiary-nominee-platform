@@ -44,10 +44,6 @@ import {
   activePrincipalOfficerForScheme,
   applyRecordedErrors,
 } from '../lib/validation'
-import {
-  prepareNominationStageEmail,
-  sendNominationStageEmail,
-} from '../lib/nomination-notifications'
 import { userHasScheme } from '../lib/nominations'
 import { useAuth } from '../auth/auth-context'
 import { hasPermission } from '../auth/roles'
@@ -132,7 +128,8 @@ function requireAuthenticatedActor(
 
 function activeAdminCount(users: SystemUser[]): number {
   return users.filter(
-    (user) => user.role === 'Adminstration' && user.status === 'Active',
+    (user) =>
+      user.roles.includes('Adminstration') && user.status === 'Active',
   ).length
 }
 
@@ -296,7 +293,7 @@ function withDemoDecision(
 }
 
 export function DataProvider({ children }: { children: ReactNode }) {
-  const { role: authRole, user: authUser } = useAuth()
+  const { role: authRole, user: authUser, status: authStatus } = useAuth()
   const demoMode = new URLSearchParams(
     window.location.hash.split('?')[1] ?? '',
   ).get('demo') === 'seed'
@@ -308,56 +305,54 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const loadInFlight = useRef(false)
+  const pendingLoad = useRef(false)
 
   const load = useCallback(async (mode: 'initial' | 'refresh') => {
     if (demoMode) return
-    if (loadInFlight.current) return
-    loadInFlight.current = true
-    if (mode === 'refresh') {
-      setRefreshing(true)
+    if (mode === 'refresh') setRefreshing(true)
+    if (loadInFlight.current) {
+      // Coalesce requests made while a read is running, but never drop them:
+      // every navigation must still result in a fresh SharePoint read.
+      pendingLoad.current = true
+      return
     }
 
+    loadInFlight.current = true
     try {
-      const raw = await fetchSharePointSnapshot()
-      const schemes = raw.schemeRecords.map(mapScheme)
-      const users = raw.officerRecords.map((record) =>
-        mapUser(record, schemes),
-      )
-      const beneficiaries = raw.nomineeRecords.map(mapBeneficiary)
-      const nominations = raw.nominationRecords.map((record) =>
-        mapNomination(record, schemes, users, beneficiaries),
-      )
+      do {
+        pendingLoad.current = false
+        try {
+          const raw = await fetchSharePointSnapshot()
+          const schemes = raw.schemeRecords.map(mapScheme)
+          const users = raw.officerRecords.map((record) =>
+            mapUser(record, schemes),
+          )
+          const beneficiaries = raw.nomineeRecords.map(mapBeneficiary)
+          const nominations = raw.nominationRecords.map((record) =>
+            mapNomination(record, schemes, users, beneficiaries),
+          )
 
-      setSnapshot({ schemes, users, nominations, beneficiaries })
-      setError(null)
-    } catch (loadError) {
-      setError(describeLoadError(loadError))
+          setSnapshot({ schemes, users, nominations, beneficiaries })
+          setError(null)
+        } catch (loadError) {
+          setError(describeLoadError(loadError))
+        }
+      } while (pendingLoad.current)
     } finally {
       loadInFlight.current = false
-      if (mode === 'initial') {
-        setLoading(false)
-      } else {
-        setRefreshing(false)
-      }
+      if (mode === 'initial') setLoading(false)
+      setRefreshing(false)
     }
   }, [demoMode])
 
   useEffect(() => {
-    if (demoMode) return
-    // Defer the initial read so the provider mounts before state updates.
+    if (demoMode || authStatus !== 'ready') return
+    // No session cache: every startup reads the lists directly from SharePoint.
     const timer = window.setTimeout(() => {
       void load('initial')
     }, 0)
-    const refreshTimer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void load('refresh')
-      }
-    }, 60_000)
-    return () => {
-      window.clearTimeout(timer)
-      window.clearInterval(refreshTimer)
-    }
-  }, [demoMode, load])
+    return () => window.clearTimeout(timer)
+  }, [authStatus, demoMode, load])
 
   const refresh = useCallback(
     () => (demoMode ? Promise.resolve() : load('refresh')),
@@ -454,7 +449,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
             (demoMode
               ? snapshot.users.find(
                   (user) =>
-                    user.role === 'Pension Adminstration' &&
+                    user.roles.includes('Pension Adminstration') &&
                     user.status === 'Active' &&
                     user.email.trim().toLowerCase() !==
                       authUser.email.trim().toLowerCase(),
@@ -466,16 +461,6 @@ export function DataProvider({ children }: { children: ReactNode }) {
           'Assign an active Pension Adminstration user to this scheme before endorsing nominations.',
         )
       }
-      const stageEmail =
-        stage === 'PO' && secondEndorser && !demoMode
-          ? prepareNominationStageEmail(
-              'PA',
-              nomination,
-              secondEndorser,
-              snapshot.users,
-            )
-          : null
-
       const mapped = demoMode
         ? withDemoDecision(
             nomination,
@@ -532,17 +517,6 @@ export function DataProvider({ children }: { children: ReactNode }) {
         referenceNumber: nomination.referenceNumber,
         nominationId: nomination.id,
       })
-      if (stageEmail) {
-        try {
-          await sendNominationStageEmail(stageEmail)
-        } catch (error) {
-          const detail =
-            error instanceof Error ? error.message : 'Unknown Outlook error.'
-          throw new Error(
-            `The nomination moved to ${nextStatus}, but its email notification could not be sent: ${detail}`,
-          )
-        }
-      }
     },
     [
       authRole,
@@ -668,6 +642,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       errors: NominationErrorStatus,
       role: UserRole,
       actor: string,
+      promote = false,
     ): Promise<NominationErrorStatus> => {
       const nomination = snapshot.nominations.find(
         (item) => item.id === nominationId,
@@ -681,29 +656,27 @@ export function DataProvider({ children }: { children: ReactNode }) {
         'tasks:manage',
         'Only Pension Adminstration or Adminstration can review the Errors column and move a nomination to Pending PO.',
       )
-      if (
-        errors === 'Clear' &&
-        nomination.status !== 'Tasks' &&
-        nomination.status !== 'Submitted'
-      ) {
-        throw new Error(
-          'Only nominations in the Tasks queue can be promoted to Pending PO.',
-        )
+
+      const inTasksQueue =
+        nomination.status === 'Tasks' || nomination.status === 'Submitted'
+
+      if (promote) {
+        if (errors !== 'Clear') {
+          throw new Error(
+            'Set Errors to Clear before moving a nomination to Pending PO.',
+          )
+        }
+        if (!inTasksQueue) {
+          throw new Error(
+            'Only nominations in the Tasks queue can be moved to Pending PO.',
+          )
+        }
       }
 
       let nextStatus: NominationStatus = nomination.status
       let firstEndorser: SystemUser | undefined
 
-      if (
-        errors !== 'Clear' &&
-        (nomination.status === 'Pending PO' ||
-          nomination.status === 'Pending PA')
-      ) {
-        nextStatus = 'Tasks'
-      } else if (
-        nomination.status === 'Tasks' ||
-        nomination.status === 'Submitted'
-      ) {
+      if (promote) {
         const scheme = snapshot.schemes.find(
           (item) => item.id === nomination.schemeId,
         )
@@ -718,30 +691,30 @@ export function DataProvider({ children }: { children: ReactNode }) {
           : undefined
         if (!officer) {
           throw new Error(
-            'An active Principal Officer must be assigned to this scheme before this nomination can be promoted.',
+            'An active Principal Officer must be assigned to this scheme before this nomination can be moved to Pending PO.',
           )
         }
         nextStatus = 'Pending PO'
         firstEndorser = officer
+      } else if (
+        errors !== 'Clear' &&
+        (nomination.status === 'Pending PO' ||
+          nomination.status === 'Pending PA')
+      ) {
+        nextStatus = 'Tasks'
       }
 
-      const promoted = nextStatus === 'Pending PO' && nomination.status !== 'Pending PO'
-      const stageEmail =
-        promoted && firstEndorser && !demoMode
-          ? prepareNominationStageEmail(
-              'PO',
-              nomination,
-              firstEndorser,
-              snapshot.users,
-            )
-          : null
-      const message = errors === 'Clear'
-        ? promoted
-          ? `Errors column set to Clear. Moved to Pending PO and assigned ${
-              firstEndorser?.name ?? 'Pension Adminstration'
-            } as First Endorser.`
-          : 'Errors column updated to Clear.'
-        : `Errors column updated to "${errors}". The nomination remains in Tasks.`
+      const message = promote
+        ? `Errors column set to Clear. Moved to Pending PO and assigned ${
+            firstEndorser?.name ?? 'Pension Adminstration'
+          } as First Endorser.`
+        : errors === 'Clear'
+          ? inTasksQueue
+            ? 'Errors column set to Clear. The nomination remains in Tasks until it is moved to Pending PO.'
+            : `Errors column set to Clear. The nomination remains in ${nomination.status}.`
+          : `Errors column updated to "${errors}". The nomination remains in ${
+              nextStatus === 'Tasks' ? 'Tasks' : nomination.status
+            }.`
 
       const comments = appendComment(
         nomination.comments,
@@ -789,7 +762,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
       }))
 
       pushActivity({
-        action: errors === 'Clear' ? 'Errors cleared' : 'Errors status updated',
+        action: promote
+          ? 'Moved to Pending PO'
+          : errors === 'Clear'
+            ? 'Errors cleared'
+            : 'Errors status updated',
         subject: nomination.memberName,
         detail: `${
           nomination.referenceNumber || `Nomination ${nomination.id}`
@@ -798,18 +775,6 @@ export function DataProvider({ children }: { children: ReactNode }) {
         referenceNumber: nomination.referenceNumber,
         nominationId: nomination.id,
       })
-
-      if (stageEmail) {
-        try {
-          await sendNominationStageEmail(stageEmail)
-        } catch (error) {
-          const detail =
-            error instanceof Error ? error.message : 'Unknown Outlook error.'
-          throw new Error(
-            `The nomination moved to ${nextStatus}, but its email notification could not be sent: ${detail}`,
-          )
-        }
-      }
 
       return errors
     },
@@ -1088,6 +1053,12 @@ export function DataProvider({ children }: { children: ReactNode }) {
       const email = draft.email.trim()
       if (!name) throw new Error('Enter the user name.')
       if (!email) throw new Error('Enter the user email address.')
+      const roles = [
+        ...new Set(draft.roles.filter((role) => role !== 'Employee')),
+      ]
+      if (roles.length === 0) {
+        throw new Error('Select at least one workflow role.')
+      }
 
       const schemeIds = [...new Set(draft.schemeIds)]
       const schemes = schemeIds.map((id) =>
@@ -1104,7 +1075,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         name,
         email,
         phone: draft.phone.trim(),
-        role: draft.role,
+        roles,
         status: draft.status,
         schemes: assignedSchemes,
       })
@@ -1125,7 +1096,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         }.${
           created.rolesSaved
             ? ''
-            : ' The SharePoint PrincipalOfficersRole column did not save the workflow role.'
+            : ' SharePoint did not save every selected workflow role.'
         }`,
         actor,
         referenceNumber: '',
@@ -1148,10 +1119,17 @@ export function DataProvider({ children }: { children: ReactNode }) {
         throw new Error('The selected user could not be found.')
       }
 
+      const roles = [
+        ...new Set(draft.roles.filter((role) => role !== 'Employee')),
+      ]
+      if (roles.length === 0) {
+        throw new Error('Select at least one workflow role.')
+      }
+
       const removesActiveAdmin =
-        existing.role === 'Adminstration' &&
+        existing.roles.includes('Adminstration') &&
         existing.status === 'Active' &&
-        (draft.role !== 'Adminstration' || draft.status !== 'Active')
+        (!roles.includes('Adminstration') || draft.status !== 'Active')
       if (removesActiveAdmin && activeAdminCount(snapshot.users) <= 1) {
         throw new Error(
           'At least one active Adminstration account must remain.',
@@ -1178,7 +1156,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         name,
         email,
         phone: draft.phone.trim(),
-        role: draft.role,
+        roles,
         status: draft.status,
         schemes: assignedSchemes,
       })
@@ -1201,7 +1179,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         }.${
           updated.rolesSaved
             ? ''
-            : ' The SharePoint PrincipalOfficersRole column did not save the workflow role.'
+            : ' SharePoint did not save every selected workflow role.'
         }`,
         actor,
         referenceNumber: '',
@@ -1227,7 +1205,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       const nextStatus: UserStatus =
         existing.status === 'Active' ? 'Disabled' : 'Active'
       if (
-        existing.role === 'Adminstration' &&
+        existing.roles.includes('Adminstration') &&
         existing.status === 'Active' &&
         nextStatus === 'Disabled' &&
         activeAdminCount(snapshot.users) <= 1

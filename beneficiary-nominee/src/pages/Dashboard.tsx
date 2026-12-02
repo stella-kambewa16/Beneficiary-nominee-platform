@@ -16,6 +16,7 @@ import {
   scopedBeneficiaries,
   scopedNominations,
 } from '../lib/scope'
+import nominationFormUrl from '../assets/Beneficiary Nomination Form.pdf'
 
 function ageInDays(value: string): number {
   if (!value) return 0
@@ -71,6 +72,38 @@ function activityMeta(action: string): {
     badge: 'badge-slate',
     label: 'Updated',
   }
+}
+
+function NominationFormPanel() {
+  return (
+    <section className="panel">
+      <div className="panel-header">
+        <div className="panel-heading">
+          <h2 className="panel-title">Nomination form</h2>
+          <p className="panel-subtitle">
+            Blank beneficiary nomination form for new submissions.
+          </p>
+        </div>
+      </div>
+      <div className="policy-summary">
+        <span className="policy-summary-icon">
+          <Icon name="file-text" size={20} />
+        </span>
+        <div className="policy-summary-copy">
+          <p className="policy-summary-title">Beneficiary Nomination Form</p>
+          <p className="policy-summary-meta">PDF document · Download a copy</p>
+        </div>
+        <a
+          className="button button-primary"
+          href={nominationFormUrl}
+          download="Beneficiary Nomination Form.pdf"
+        >
+          <Icon name="download" size={15} />
+          Download PDF
+        </a>
+      </div>
+    </section>
+  )
 }
 
 export function DashboardPage() {
@@ -185,6 +218,7 @@ export function DashboardPage() {
             </p>
           </div>
         </section>
+        <NominationFormPanel />
       </div>
     )
   }
@@ -314,6 +348,8 @@ export function DashboardPage() {
           </p>
         </article>
       </section>
+
+      <NominationFormPanel />
 
       <section className="panel">
         <div className="panel-header">
@@ -493,10 +529,12 @@ export function DashboardPage() {
           <Pagination
             page={pagination.page}
             pageCount={pagination.pageCount}
+            pageSize={pagination.pageSize}
             totalItems={recent.length}
             start={pagination.start}
             end={pagination.end}
             onPageChange={pagination.setPage}
+            onPageSizeChange={pagination.setPageSize}
             itemLabel="nominations"
           />
         </section>

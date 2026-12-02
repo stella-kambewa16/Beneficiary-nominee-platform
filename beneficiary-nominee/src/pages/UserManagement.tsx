@@ -8,7 +8,11 @@ import { SearchableMultiSelect } from '../components/SearchableSelect'
 import { useToast } from '../components/toast-context'
 import { usePagination } from '../lib/pagination'
 import { useAuth } from '../auth/auth-context'
-import { assignableRoles } from '../auth/roles'
+import {
+  assignableRoles,
+  roleListLabel,
+  roleProfiles,
+} from '../auth/roles'
 import { officerRoleColumnSupported } from '../data/sharepoint'
 import { formatDate, initials } from '../lib/format'
 import { userSchemeLabel } from '../lib/nominations'
@@ -17,13 +21,18 @@ import type { SystemUser, UserDraft, UserRole, UserStatus } from '../data/types'
 type StatusFilter = 'All' | UserStatus
 
 const statuses: UserStatus[] = ['Active', 'Disabled']
-const roles: UserRole[] = assignableRoles
+const roleOptions: UserRole[] = assignableRoles
+const roleChoices = roleOptions.map((role) => ({
+  id: role,
+  label: role,
+  description: roleProfiles[role].description,
+}))
 
 const emptyUserForm: UserDraft = {
   name: '',
   email: '',
   phone: '',
-  role: 'Pension Adminstration',
+  roles: ['Pension Adminstration'],
   status: 'Active',
   schemeIds: [],
 }
@@ -46,11 +55,12 @@ export function UserManagementPage() {
   const [busy, setBusy] = useState(false)
 
   const activeAdmins = users.filter(
-    (user) => user.role === 'Adminstration' && user.status === 'Active',
+    (user) =>
+      user.roles.includes('Adminstration') && user.status === 'Active',
   ).length
   const roleColumnMissing = officerRoleColumnSupported() === false
   const isLastActiveAdmin = (user: SystemUser) =>
-    user.role === 'Adminstration' &&
+    user.roles.includes('Adminstration') &&
     user.status === 'Active' &&
     activeAdmins <= 1
 
@@ -101,7 +111,7 @@ export function UserManagementPage() {
       name: user.name,
       email: user.email,
       phone: user.phone,
-      role: user.role,
+      roles: user.roles,
       status: user.status,
       schemeIds: user.schemeIds,
     })
@@ -151,6 +161,12 @@ export function UserManagementPage() {
         nextErrors.email = 'This email address is already registered.'
       }
     }
+    const selectedRoles = [...new Set(form.roles)].filter((role) =>
+      roleOptions.includes(role),
+    )
+    if (selectedRoles.length === 0) {
+      nextErrors.roles = 'Select at least one workflow role.'
+    }
 
     if (Object.keys(nextErrors).length) {
       setErrors(nextErrors)
@@ -161,7 +177,7 @@ export function UserManagementPage() {
       name,
       email,
       phone,
-      role: form.role,
+      roles: selectedRoles,
       status: form.status,
       schemeIds: [...new Set(form.schemeIds)],
     }
@@ -183,8 +199,8 @@ export function UserManagementPage() {
       } else {
         notify(
           'warning',
-          editingId ? 'User saved without role' : 'User created without role',
-          'The SharePoint principalOfficers list did not save PrincipalOfficersRole. Confirm the column and refresh the Power Apps connector before assigning the role again.',
+          editingId ? 'User saved with limited roles' : 'User created with limited roles',
+          'SharePoint did not store every selected role. Change PrincipalOfficersRole to a multi-choice column (or allow fill-in choices), refresh the Power Apps connector, then save the user again.',
         )
       }
       closeDrawer()
@@ -231,7 +247,7 @@ export function UserManagementPage() {
             onClick={openCreate}
           >
             <Icon name="plus" size={15} />
-            Create principal officer
+            Create user
           </button>
         </div>
       </header>
@@ -241,9 +257,10 @@ export function UserManagementPage() {
           <Icon name="alert-circle" size={14} className="notice-icon" />
           <span className="data-banner-text">
             The SharePoint <code>principalOfficers</code> list has no writable{' '}
-            <code>PrincipalOfficersRole</code> column. Name, email, phone, status and scheme are
-            saved, but workflow roles cannot be persisted until an admin exposes
-            the existing role choice column in the Power Apps connector.
+            <code>PrincipalOfficersRole</code> column. Name, email, phone,
+            status and scheme are saved, but workflow roles cannot be persisted
+            until an admin exposes the existing role column (with multiple
+            selections enabled) in the Power Apps connector.
           </span>
         </div>
       ) : null}
@@ -324,7 +341,7 @@ export function UserManagementPage() {
                       </div>
                     </td>
                     <td>{user.email}</td>
-                    <td>{user.role}</td>
+                    <td>{roleListLabel(user.roles)}</td>
                     <td>{userSchemeLabel(user, schemes)}</td>
                     <td>
                       <UserStatusBadge status={user.status} />
@@ -409,10 +426,12 @@ export function UserManagementPage() {
         <Pagination
           page={pagination.page}
           pageCount={pagination.pageCount}
+          pageSize={pagination.pageSize}
           totalItems={filtered.length}
           start={pagination.start}
           end={pagination.end}
           onPageChange={pagination.setPage}
+          onPageSizeChange={pagination.setPageSize}
           itemLabel="users"
         />
       </section>
@@ -444,11 +463,7 @@ export function UserManagementPage() {
               onClick={() => void handleSave()}
             >
               <Icon name="check" size={14} />
-              {busy
-                ? 'Saving…'
-                : editingId
-                  ? 'Save changes'
-                  : 'Save principal officer'}
+              {busy ? 'Saving…' : 'Save'}
             </button>
           </>
         }
@@ -514,25 +529,6 @@ export function UserManagementPage() {
               />
             </div>
             <div className="field">
-              <label className="label" htmlFor="user-role">
-                Role
-              </label>
-              <select
-                id="user-role"
-                className="select"
-                value={form.role}
-                onChange={(event) =>
-                  updateField('role', event.target.value as UserRole)
-                }
-              >
-                {roles.map((item) => (
-                  <option key={item} value={item}>
-                    {item}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="field">
               <label className="label" htmlFor="user-status">
                 Status
               </label>
@@ -551,6 +547,36 @@ export function UserManagementPage() {
                 ))}
               </select>
             </div>
+          </div>
+
+          <div className="field">
+            <label className="label" htmlFor="user-roles">
+              Roles
+            </label>
+            <SearchableMultiSelect
+              id="user-roles"
+              options={roleChoices}
+              values={form.roles}
+              onChange={(roles) =>
+                updateField('roles', roles as UserRole[])
+              }
+              placeholder="Search and select roles"
+              searchPlaceholder="Search roles…"
+              emptyMessage="No roles match your search."
+              disabled={busy}
+              ariaLabel="Workflow roles"
+            />
+            {errors.roles ? (
+              <p className="error-text">
+                <Icon name="alert-circle" size={12} />
+                {errors.roles}
+              </p>
+            ) : (
+              <p className="help">
+                Pick every role this user should have. The highest role
+                determines their workspace access.
+              </p>
+            )}
           </div>
 
           <div className="field">

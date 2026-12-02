@@ -7,6 +7,7 @@ import { SearchableSelect } from '../components/SearchableSelect'
 import { useToast } from '../components/toast-context'
 import { usePagination } from '../lib/pagination'
 import { useAuth } from '../auth/auth-context'
+import { roleListLabel } from '../auth/roles'
 import { formatDate, initials } from '../lib/format'
 import { userHasScheme } from '../lib/nominations'
 import type {
@@ -46,11 +47,12 @@ export function SchemeManagementPage() {
   const principalOfficer = (schemeId: string): SystemUser | undefined =>
     users.find(
       (user) =>
-        user.role === 'Principal Officer' && userHasScheme(user, schemeId),
+        user.roles.includes('Principal Officer') &&
+        userHasScheme(user, schemeId),
     ) ??
     users.find(
       (user) =>
-        user.role === 'Pension Adminstration' &&
+        user.roles.includes('Pension Adminstration') &&
         userHasScheme(user, schemeId),
     )
 
@@ -71,8 +73,8 @@ export function SchemeManagementPage() {
   const officerOptions = users
     .filter(
       (user) =>
-        user.role === 'Principal Officer' ||
-        user.role === 'Pension Adminstration',
+        user.roles.includes('Principal Officer') ||
+        user.roles.includes('Pension Adminstration'),
     )
     .map((user) => {
       const assignedSchemes = schemes.filter(
@@ -80,7 +82,7 @@ export function SchemeManagementPage() {
           userHasScheme(user, scheme.id) && scheme.id !== editingId,
       )
       const notes = [
-        user.role,
+        roleListLabel(user.roles),
         user.email,
         user.status === 'Disabled' ? 'Disabled account' : '',
         assignedSchemes.length
@@ -97,7 +99,7 @@ export function SchemeManagementPage() {
         keywords: [
           user.name,
           user.email,
-          user.role,
+          ...user.roles,
           ...assignedSchemes.map((scheme) => scheme.name),
         ].join(' '),
       }
@@ -372,10 +374,12 @@ export function SchemeManagementPage() {
         <Pagination
           page={pagination.page}
           pageCount={pagination.pageCount}
+          pageSize={pagination.pageSize}
           totalItems={filtered.length}
           start={pagination.start}
           end={pagination.end}
           onPageChange={pagination.setPage}
+          onPageSizeChange={pagination.setPageSize}
           itemLabel="schemes"
         />
       </section>

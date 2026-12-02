@@ -13,8 +13,8 @@ function assignedSchemeIds(
   const user = users.find(
     (item) =>
       item.email.trim().toLowerCase() === needle &&
-      (item.role === 'Principal Officer' ||
-        item.role === 'Pension Adminstration') &&
+      (item.roles.includes('Principal Officer') ||
+        item.roles.includes('Pension Adminstration')) &&
       item.status === 'Active',
   )
   if (!user) return []

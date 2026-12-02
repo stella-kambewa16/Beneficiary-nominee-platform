@@ -43,6 +43,7 @@ export interface DataContextValue {
     status: NominationErrorStatus,
     role: UserRole,
     actor: string,
+    promote?: boolean,
   ) => Promise<NominationErrorStatus>
   addNominationComment: (
     nominationId: string,

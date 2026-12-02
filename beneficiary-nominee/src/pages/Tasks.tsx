@@ -9,7 +9,6 @@ import { Pagination } from '../components/Pagination'
 import { downloadCsv } from '../lib/export'
 import { usePagination } from '../lib/pagination'
 import { formatDate } from '../lib/format'
-import { commentLines } from '../lib/comments'
 import {
   isTaskNomination,
   nominationSchemeName,
@@ -86,7 +85,6 @@ export function TasksPage() {
     schemes,
     users,
     validateNomination,
-    addNominationComment,
     updateNominationDetails,
     updateBeneficiaryDetails,
   } = useData()
@@ -100,7 +98,6 @@ export function TasksPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [errorDraft, setErrorDraft] = useState<NominationErrorStatus | ''>('')
-  const [commentDraft, setCommentDraft] = useState('')
   const [memberDraftState, setMemberDraftState] = useState<MemberDraft>({
     memberNumber: '',
     memberName: '',
@@ -164,14 +161,13 @@ export function TasksPage() {
   const selectedBeneficiaries = selected
     ? beneficiariesForNomination(selected, beneficiaries)
     : []
-  const selectedComments = selected
-    ? commentLines(selected.comments).slice().reverse()
-    : []
+  const selectedOfficer = selected?.schemeId
+    ? activePrincipalOfficerForScheme(users, selected.schemeId)
+    : undefined
 
   const openTask = (nomination: Nomination) => {
     setSelectedId(nomination.id)
     setErrorDraft(nomination.errorStatus ?? '')
-    setCommentDraft('')
     setMemberDraftState(memberDraft(nomination))
     setSchemeDraft(nomination.schemeId)
     const linked = beneficiariesForNomination(nomination, beneficiaries)
@@ -361,20 +357,20 @@ export function TasksPage() {
         errorDraft,
         role,
         profile.name,
+        false,
       )
       if (savedErrors === 'Clear') {
         notify(
           'success',
-          'Errors updated',
-          `${selected.referenceNumber || selected.memberName} has been updated from the SharePoint Errors value.`,
+          'Errors saved',
+          selected.status === 'Tasks' || selected.status === 'Submitted'
+            ? `${selected.referenceNumber || selected.memberName} is Clear. It remains in Tasks until you move it to Pending PO.`
+            : `${selected.referenceNumber || selected.memberName} is Clear. It remains in ${selected.status}.`,
         )
-        if (selected.status === 'Tasks' || selected.status === 'Submitted') {
-          closeDrawer()
-        }
       } else {
         notify(
           'info',
-          'Errors updated',
+          'Errors saved',
           `${savedErrors} was saved to SharePoint. The nomination remains in Tasks.`,
         )
       }
@@ -382,29 +378,6 @@ export function TasksPage() {
       notify(
         'error',
         'Validation failed',
-        error instanceof Error ? error.message : 'Please try again.',
-      )
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const handleAddComment = async () => {
-    if (!selected || !commentDraft.trim()) return
-    setBusy(true)
-    try {
-      await addNominationComment(
-        selected.id,
-        commentDraft,
-        profile.name,
-        role,
-      )
-      setCommentDraft('')
-      notify('success', 'Comment saved', 'The nomination comments were updated.')
-    } catch (error) {
-      notify(
-        'error',
-        'Comment not saved',
         error instanceof Error ? error.message : 'Please try again.',
       )
     } finally {
@@ -622,10 +595,12 @@ export function TasksPage() {
         <Pagination
           page={pagination.page}
           pageCount={pagination.pageCount}
+          pageSize={pagination.pageSize}
           totalItems={filtered.length}
           start={pagination.start}
           end={pagination.end}
           onPageChange={pagination.setPage}
+          onPageSizeChange={pagination.setPageSize}
           itemLabel="tasks"
         />
       </section>
@@ -656,24 +631,8 @@ export function TasksPage() {
                 disabled={busy}
                 onClick={() => void handleValidate()}
               >
-                <Icon
-                  name={
-                    !busy &&
-                    errorDraft === 'Clear' &&
-                    (selected.status === 'Tasks' ||
-                      selected.status === 'Submitted')
-                      ? 'check-circle'
-                      : 'refresh'
-                  }
-                  size={14}
-                />
-                {busy
-                  ? 'Saving…'
-                  : errorDraft === 'Clear' &&
-                      (selected.status === 'Tasks' ||
-                        selected.status === 'Submitted')
-                    ? 'Save Errors and move to Pending PO'
-                    : 'Save Errors status'}
+                <Icon name="refresh" size={14} />
+                {busy ? 'Saving…' : 'Save Errors status'}
               </button>
               <button
                 type="button"
@@ -721,7 +680,7 @@ export function TasksPage() {
                 <span>
                   Errors is read from the SharePoint Errors column. Update it
                   only after reviewing the nomination and recording notes in
-                  Comments.
+                  Comments. Saving Errors does not move the nomination.
                 </span>
               </div>
               <div className="field" style={{ marginTop: 12 }}>
@@ -751,7 +710,27 @@ export function TasksPage() {
                   <Icon name="info" size={14} className="notice-icon" />
                   <span>
                     Assign an active Principal Officer to the scheme before
-                    setting Errors to Clear and promoting the nomination.{' '}
+                    moving this nomination to Pending PO.{' '}
+                    <button
+                      type="button"
+                      className="button button-secondary button-small"
+                      onClick={() => navigate('/schemes')}
+                    >
+                      Open Scheme Management
+                    </button>
+                  </span>
+                </div>
+              ) : null}
+              {selected.errorStatus === 'Clear' && !selectedOfficer ? (
+                <div className="notice is-warning" style={{ marginTop: 10 }}>
+                  <Icon
+                    name="alert-circle"
+                    size={14}
+                    className="notice-icon"
+                  />
+                  <span>
+                    Errors is Clear, but no active Principal Officer is assigned
+                    to this scheme. Assign one before moving to Pending PO.{' '}
                     <button
                       type="button"
                       className="button button-secondary button-small"
@@ -1109,49 +1088,6 @@ export function TasksPage() {
                   re-evaluate.
                 </p>
               )}
-            </section>
-
-            <section className="drawer-section">
-              <p className="drawer-section-title">Comments</p>
-              {selectedComments.length ? (
-                <div className="timeline">
-                  {selectedComments.map((line, index) => (
-                    <div className="workflow-step" key={`${line}-${index}`}>
-                      <span className="workflow-marker">
-                        <Icon name="info" size={15} />
-                      </span>
-                      <div className="workflow-body">
-                        <p className="workflow-text">{line}</p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="help">No comments recorded yet.</p>
-              )}
-              <div className="field" style={{ marginTop: 16 }}>
-                <label className="label" htmlFor="task-comment">
-                  Add a follow-up note
-                </label>
-                <textarea
-                  id="task-comment"
-                  className="textarea"
-                  rows={3}
-                  value={commentDraft}
-                  onChange={(event) => setCommentDraft(event.target.value)}
-                  placeholder="Record review notes, follow-up actions, or other comments."
-                />
-              </div>
-              <div className="form-actions">
-                <button
-                  type="button"
-                  className="button button-secondary button-small"
-                  disabled={busy || !commentDraft.trim()}
-                  onClick={() => void handleAddComment()}
-                >
-                  Save comment
-                </button>
-              </div>
             </section>
 
             <section className="drawer-section">

@@ -62,7 +62,7 @@ export function activeUserForRoleAndScheme(
   if (!schemeId) return undefined
   return users.find(
     (user) =>
-      user.role === role &&
+      user.roles.includes(role) &&
       user.status === 'Active' &&
       (user.schemeIds.includes(schemeId) || user.schemeId === schemeId),
   )

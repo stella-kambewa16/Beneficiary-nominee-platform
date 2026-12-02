@@ -42,11 +42,22 @@ import {
   normalizeNominationErrorStatus,
 } from '../lib/validation'
 
-export type PrincipalOfficerRecord = PrincipalOfficersRead & {
-  PrincipalOfficersRole?: string | PrincipalOfficersRoleChoice
+export type PrincipalOfficerRoleValue =
+  | string
+  | PrincipalOfficersRoleChoice
+  | Array<string | PrincipalOfficersRoleChoice>
+
+export type PrincipalOfficerRecord = Omit<
+  PrincipalOfficersRead,
+  'PrincipalOfficersRole'
+> & {
+  PrincipalOfficersRole?: PrincipalOfficerRoleValue
 }
-type PrincipalOfficerWriteRecord = Omit<PrincipalOfficersWrite, 'ID'> & {
-  PrincipalOfficersRole?: string | PrincipalOfficersRoleChoice
+type PrincipalOfficerWriteRecord = Omit<
+  PrincipalOfficersWrite,
+  'ID' | 'PrincipalOfficersRole'
+> & {
+  PrincipalOfficersRole?: PrincipalOfficerRoleValue
 }
 
 /* -------------------------------------------------------------------------- */
@@ -70,11 +81,43 @@ function text(value: unknown): string {
   return ''
 }
 
-function numberValue(value: number | undefined): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : 0
+/**
+ * Reads a SharePoint choice column that may be a plain string, a
+ * `{ Value }` record, an array of records, or a semicolon-delimited string.
+ */
+function textList(value: unknown): string[] {
+  if (value === undefined || value === null) return []
+  if (Array.isArray(value)) {
+    return value.flatMap((item) => textList(item))
+  }
+  if (typeof value === 'object') {
+    const fieldValue = value as Record<string, unknown>
+    for (const key of [
+      'results',
+      'Results',
+      'value',
+      'Value',
+      'Label',
+      'label',
+    ]) {
+      if (key in fieldValue && fieldValue[key] !== value) {
+        const list = textList(fieldValue[key])
+        if (list.length) return list
+      }
+    }
+    return []
+  }
+  const raw = text(value)
+  if (!raw) return []
+  return raw
+    .split(/[;,]/)
+    .map((part) => part.trim())
+    .filter(Boolean)
 }
 
-function itemId(value: number | undefined): string {
+function numberValue(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0
+}function itemId(value: number | undefined): string {
   return value === undefined || value === null ? '' : String(value)
 }
 
@@ -128,6 +171,42 @@ const detectedNominationFields: Record<NominationLogicalField, string> = {
   endorser1Email: 'OData__x0031_stEndorserEmail',
 }
 let errorsChoiceTemplate: Record<string, unknown> | null = null
+
+/**
+ * Bulk reads omit `PdfDataUri` because a single PDF data URI can be far larger
+ * than the rest of a nomination. The preview is loaded per record on demand.
+ */
+const nominationListFields = [
+  'ID',
+  'Title',
+  'MemberNumber',
+  'FundName',
+  'DateOfBirth',
+  'BranchCode',
+  'CostCentre',
+  'HomeTelephone',
+  'CellTelephone',
+  'WorkTelephone',
+  'EmailAddress',
+  'NomineeCount',
+  'TotalCurrentPct',
+  'TotalRevisedPct',
+  'FormVersion',
+  'Warnings',
+  'SourceFileName',
+  'SourceFileUrl',
+  'refNumber',
+  'endorseStatus',
+  'errors',
+  'comments',
+  'OData__x0031_stEndorserEmail',
+  'OData__x0031_stEndorsementEmail',
+  'OData__x0031_stEndorseName',
+  'OData__x0032_ndEndorseEmail',
+  'OData__x0032_ndEndorseName',
+  'Created',
+  'Modified',
+]
 
 function hasOwnField(record: unknown, name: string): boolean {
   return (
@@ -259,6 +338,106 @@ function normalizeSchemeStatus(value: string | undefined): SchemeStatus {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Scheme status column detection                                             */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The connector model declares `scheme-status`, but the live list does not
+ * always expose that column (it may have been renamed or never created). The
+ * status column is optional: reads fall back to "Active" and writes skip it
+ * when it is not available so creating a scheme never fails because of it.
+ */
+const schemeStatusCandidates = [
+  'scheme-status',
+  'schemeStatus',
+  'SchemeStatus',
+  'scheme_status',
+  'scheme_x002d_status',
+  'scheme_x0020_status',
+]
+
+let detectedSchemeStatusField: string | null = null
+/**
+ * `null` means the list has not been inspected yet. Once a read proves the
+ * column is absent (or a write rejects it) we stop sending it.
+ */
+let schemeStatusColumnSupported: boolean | null = null
+/** Sticky flag: SharePoint rejected a status write for this session. */
+let schemeStatusWriteRejected = false
+
+/** Decode a SharePoint/OData field name to its logical, comparable form. */
+function normalizeFieldName(name: string): string {
+  return name
+    .replace(/^OData_/i, '')
+    .replace(/_x([0-9a-f]{4})_/gi, (_, hex: string) =>
+      String.fromCharCode(parseInt(hex, 16)),
+    )
+    .replace(/[^a-z0-9]/gi, '')
+    .toLowerCase()
+}
+
+function findSchemeStatusField(record: unknown): string | undefined {
+  if (!record || typeof record !== 'object') return undefined
+  const keys = Object.keys(record)
+  const preferred = schemeStatusCandidates.find((candidate) =>
+    keys.some((key) => key.toLowerCase() === candidate.toLowerCase()),
+  )
+  if (preferred) {
+    return keys.find((key) => key.toLowerCase() === preferred.toLowerCase())
+  }
+  return keys.find((key) => normalizeFieldName(key) === 'schemestatus')
+}
+
+function noteSchemeRecord(record: SchemesRead): void {
+  const field = findSchemeStatusField(record)
+  if (field) {
+    detectedSchemeStatusField = field
+    schemeStatusColumnSupported = true
+  }
+}
+
+function noteSchemeRecords(records: SchemesRead[]): void {
+  if (!records.length) return
+  for (const record of records) {
+    if (findSchemeStatusField(record)) {
+      noteSchemeRecord(record)
+      return
+    }
+  }
+  // The list was read but exposes no status column.
+  schemeStatusColumnSupported = false
+}
+
+function schemeStatusFieldName(): string {
+  return detectedSchemeStatusField ?? 'scheme-status'
+}
+
+function schemeStatusSource(record: SchemesRead): string {
+  const names = [detectedSchemeStatusField, ...schemeStatusCandidates].filter(
+    (name): name is string => Boolean(name),
+  )
+  for (const name of new Set(names)) {
+    const value = (record as Record<string, unknown>)[name]
+    if (value === undefined || value === null) continue
+    const normalized = text(value)
+    if (normalized) return normalized
+  }
+  return ''
+}
+
+function isMissingFieldError(error: unknown, field: string): boolean {
+  const message = toError(error, '').message.toLowerCase()
+  const fieldName = field.toLowerCase()
+  return (
+    message.includes(fieldName) &&
+    (message.includes('could not be found') ||
+      message.includes('cannot be found') ||
+      message.includes('not found') ||
+      message.includes('does not exist'))
+  )
+}
+
+/* -------------------------------------------------------------------------- */
 /* Mappers                                                                    */
 /* -------------------------------------------------------------------------- */
 
@@ -276,9 +455,10 @@ function findSchemeByLabel(
 }
 
 export function mapScheme(record: SchemesRead): Scheme {
+  noteSchemeRecord(record)
   const title = text(record.Title)
   const schemeName = text(record.schemeName)
-  const sourceStatus = text(record['scheme-status'])
+  const sourceStatus = schemeStatusSource(record)
   return {
     id: itemId(record.ID),
     name: schemeName || title || `Scheme ${itemId(record.ID)}`,
@@ -304,6 +484,8 @@ export function mapUser(
       .filter((id): id is string => Boolean(id)),
   )]
 
+  const roles = normalizeUserRoles(record.PrincipalOfficersRole)
+
   return {
     id: itemId(record.ID),
     name:
@@ -313,7 +495,8 @@ export function mapUser(
       `Principal officer ${itemId(record.ID)}`,
     email: text(record.email),
     phone: text(record.contactno),
-    role: normalizeUserRole(record.PrincipalOfficersRole),
+    role: highestUserRole(roles),
+    roles,
     status: normalizeUserStatus(record.status),
     sourceStatus: text(record.status),
     schemeId: schemeIds[0] ?? null,
@@ -324,8 +507,25 @@ export function mapUser(
   }
 }
 
-export function normalizeUserRole(value: unknown): UserRole {
-  switch (text(value).toLowerCase()) {
+const userRolePriority: UserRole[] = [
+  'Employee',
+  'Principal Officer',
+  'Pension Adminstration',
+  'Adminstration',
+]
+
+function highestUserRole(roles: UserRole[]): UserRole {
+  return roles.reduce<UserRole>(
+    (highest, role) =>
+      userRolePriority.indexOf(role) > userRolePriority.indexOf(highest)
+        ? role
+        : highest,
+    'Employee',
+  )
+}
+
+function normalizeSingleUserRole(value: string): UserRole {
+  switch (value.trim().toLowerCase()) {
     case 'principal officer':
     case 'principalofficer':
     case 'po':
@@ -348,6 +548,19 @@ export function normalizeUserRole(value: unknown): UserRole {
     default:
       return 'Employee'
   }
+}
+
+/** Parses one or many role values into a deduplicated list. */
+export function normalizeUserRoles(value: unknown): UserRole[] {
+  const roles = textList(value)
+    .map(normalizeSingleUserRole)
+    .filter((role): role is UserRole => role !== 'Employee')
+  return [...new Set(roles)]
+}
+
+/** Returns the highest-privilege role from any stored role shape. */
+export function normalizeUserRole(value: unknown): UserRole {
+  return highestUserRole(normalizeUserRoles(value))
 }
 
 function buildApprovalHistory(
@@ -522,13 +735,40 @@ export function mapBeneficiary(record: NominationNomineesRead): Beneficiary {
 /* Connection helpers                                                         */
 /* -------------------------------------------------------------------------- */
 
+function cleanErrorMessage(raw: string): string {
+  let message = raw.trim()
+  if (message.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(message) as {
+        message?: unknown
+        error?: { message?: unknown }
+      }
+      const candidate = parsed.message ?? parsed.error?.message
+      if (typeof candidate === 'string' && candidate.trim()) {
+        message = candidate.trim()
+      }
+    } catch {
+      // Keep the original text when it is not valid JSON.
+    }
+  }
+  return message
+    .replace(/\s*clientRequestId:\s*[^\r\n]*/gi, '')
+    .replace(/\s*serviceRequestId:\s*[^\r\n]*/gi, '')
+    .trim()
+}
+
 function toError(error: unknown, fallback: string): Error {
-  if (error instanceof Error) return error
-  if (typeof error === 'string' && error.trim()) return new Error(error)
+  if (error instanceof Error) {
+    const cleaned = cleanErrorMessage(error.message)
+    return cleaned && cleaned !== error.message ? new Error(cleaned) : error
+  }
+  if (typeof error === 'string' && error.trim()) {
+    return new Error(cleanErrorMessage(error) || error)
+  }
   if (error && typeof error === 'object' && 'message' in error) {
     const message = (error as { message?: unknown }).message
     if (typeof message === 'string' && message.trim()) {
-      return new Error(message)
+      return new Error(cleanErrorMessage(message))
     }
   }
   return new Error(fallback)
@@ -583,6 +823,45 @@ export interface SharePointSnapshot {
   nomineeRecords: NominationNomineesRead[]
 }
 
+async function fetchNominationRecords(): Promise<NominationRecord[]> {
+  try {
+    const records = await getAllPages(
+      (options) =>
+        NominationMembersService.getAll({
+          ...options,
+          select: nominationListFields,
+        }),
+      'Nomination Members',
+    )
+    const hasCoreFields =
+      records.length === 0 ||
+      records.some(
+        (record) =>
+          hasOwnField(record, 'endorseStatus') ||
+          hasOwnField(record, 'Title') ||
+          hasOwnField(record, 'refNumber'),
+      )
+    if (hasCoreFields) return records
+  } catch {
+    /* Fall back to an unprojected read for connectors that reject $select. */
+  }
+  return getAllPages(NominationMembersService.getAll, 'Nomination Members')
+}
+
+export async function fetchNominationPdfDataUri(id: string): Promise<string> {
+  const projected = await NominationMembersService.get(id, {
+    select: ['PdfDataUri'],
+  })
+  if (projected.success) return text(projected.data.PdfDataUri)
+
+  // Fall back to the full record for connectors that reject a projected read.
+  const record = unwrap(
+    await NominationMembersService.get(id),
+    'SharePoint could not read the nomination PDF.',
+  )
+  return text(record.PdfDataUri)
+}
+
 export async function fetchOfficerRecords(): Promise<
   PrincipalOfficerRecord[]
 > {
@@ -599,11 +878,12 @@ export async function fetchSharePointSnapshot(): Promise<SharePointSnapshot> {
     await Promise.all([
       getAllPages(SchemesService.getAll, 'schemes'),
       getAllPages(PrincipalOfficersService.getAll, 'principalOfficers'),
-      getAllPages(NominationMembersService.getAll, 'Nomination Members'),
+      fetchNominationRecords(),
       getAllPages(NominationNomineesService.getAll, 'Nomination Nominees'),
     ])
 
   noteOfficerRecords(officerRecords)
+  noteSchemeRecords(schemeRecords)
   detectNominationFields(nominationRecords)
 
   return {
@@ -624,19 +904,44 @@ async function readSchemeRecord(
 ): Promise<SchemesRead> {
   if (id === undefined || id === null || id === '') return fallback
   const result = await SchemesService.get(String(id))
-  return result.success ? result.data : fallback
+  if (!result.success) return fallback
+  noteSchemeRecord(result.data)
+  return result.data
 }
 
 export async function createSchemeRecord(
   name: string,
 ): Promise<SchemesRead> {
-  const record: Omit<SchemesWrite, 'ID'> = {
+  const base: Omit<SchemesWrite, 'ID'> = {
     Title: name,
     schemeName: name,
-    'scheme-status': 'active',
   }
+  const statusField = schemeStatusFieldName()
+  const includeStatus =
+    schemeStatusColumnSupported !== false && !schemeStatusWriteRejected
+
+  let result = includeStatus
+    ? await SchemesService.create({
+        ...base,
+        [statusField]: 'active',
+      } as Omit<SchemesWrite, 'ID'>)
+    : await SchemesService.create(base)
+
+  if (
+    !result.success &&
+    includeStatus &&
+    isMissingFieldError(result.error, statusField)
+  ) {
+    // The live list does not expose the status column. Remember that and
+    // create the scheme without it so the save still succeeds.
+    schemeStatusColumnSupported = false
+    schemeStatusWriteRejected = true
+    detectedSchemeStatusField = null
+    result = await SchemesService.create(base)
+  }
+
   const created = unwrap(
-    await SchemesService.create(record),
+    result,
     'SharePoint could not create the scheme.',
   )
   return readSchemeRecord(
@@ -667,10 +972,29 @@ export async function setSchemeStatusRecord(
   id: string,
   status: SchemeStatus,
 ): Promise<SchemesRead> {
+  const statusField = schemeStatusFieldName()
+
+  if (schemeStatusColumnSupported === false || schemeStatusWriteRejected) {
+    throw new Error(
+      `The SharePoint schemes list does not expose the "${statusField}" column, so scheme status cannot be changed. Add the column or refresh the Power Apps connector and try again.`,
+    )
+  }
+
+  const result = await SchemesService.update(id, {
+    [statusField]: status === 'Active' ? 'active' : 'disable',
+  } as Partial<Omit<SchemesWrite, 'ID'>>)
+
+  if (!result.success && isMissingFieldError(result.error, statusField)) {
+    schemeStatusColumnSupported = false
+    schemeStatusWriteRejected = true
+    detectedSchemeStatusField = null
+    throw new Error(
+      `The SharePoint schemes list does not expose the "${statusField}" column, so scheme status cannot be changed. Add the column or refresh the Power Apps connector and try again.`,
+    )
+  }
+
   const updated = unwrap(
-    await SchemesService.update(id, {
-      'scheme-status': status === 'Active' ? 'active' : 'disable',
-    }),
+    result,
     'SharePoint could not update the scheme status.',
   )
   return readSchemeRecord(
@@ -687,46 +1011,96 @@ export interface OfficerWrite {
   name: string
   email: string
   phone: string
-  role: UserRole
+  roles: UserRole[]
   status: UserStatus
   schemes: Scheme[]
 }
 
 export interface OfficerWriteResult {
   record: PrincipalOfficerRecord
-  /** False when the live list does not expose a writable role column. */
+  /** False when SharePoint did not store every requested role. */
   rolesSaved: boolean
 }
 
 let rolesColumnSupported: boolean | null = null
 let officerRoleChoiceTemplate: Record<string, unknown> | null = null
+let officerRolesAreMultiValue: boolean | null = null
 
 export function officerRoleColumnSupported(): boolean | null {
   return rolesColumnSupported
 }
 
+function roleChoicesFrom(value: unknown): PrincipalOfficersRoleChoice[] {
+  if (Array.isArray(value)) {
+    return value.flatMap((item) => roleChoicesFrom(item))
+  }
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    if (typeof record.Value === 'string') {
+      return [record as unknown as PrincipalOfficersRoleChoice]
+    }
+    for (const key of ['results', 'Results', 'value', 'Value']) {
+      if (key in record && record[key] !== value) {
+        const choices = roleChoicesFrom(record[key])
+        if (choices.length) return choices
+      }
+    }
+  }
+  return []
+}
+
 /** Remember whether the connected SharePoint list exposes its role field. */
 function noteOfficerRecords(records: PrincipalOfficerRecord[]): void {
-  if (records.length > 0) {
-    rolesColumnSupported = records.some((record) =>
-      hasOwnField(record, 'PrincipalOfficersRole'),
-    )
-    const choice = records
-      .map((record) => record.PrincipalOfficersRole)
-      .find(
-        (value): value is PrincipalOfficersRoleChoice =>
-          value !== undefined &&
-          value !== null &&
-          typeof value === 'object' &&
-          !Array.isArray(value),
+  if (records.length === 0) return
+  rolesColumnSupported = records.some((record) =>
+    hasOwnField(record, 'PrincipalOfficersRole'),
+  )
+  const values = records
+    .map((record) => record.PrincipalOfficersRole)
+    .filter((value) => value !== undefined && value !== null)
+  officerRolesAreMultiValue = values.length
+    ? values.some(
+        (value) =>
+          Array.isArray(value) ||
+          (typeof value === 'string' && value.includes(';')),
       )
-    officerRoleChoiceTemplate = choice
-      ? { ...choice }
-      : null
+    : null
+  const choice = values
+    .map((value) => roleChoicesFrom(value)[0])
+    .find((value): value is PrincipalOfficersRoleChoice => Boolean(value))
+  officerRoleChoiceTemplate = choice ? { ...choice } : null
+}
+
+type RoleWriteMode =
+  | 'array'
+  | 'delimited'
+  | 'plain'
+  | 'single'
+  | 'omit'
+
+function roleWriteModes(roles: UserRole[]): RoleWriteMode[] {
+  if (roles.length === 0) return ['omit']
+  if (roles.length === 1) {
+    return officerRolesAreMultiValue === true
+      ? ['array', 'single', 'delimited', 'plain']
+      : ['single', 'array', 'delimited', 'plain']
+  }
+  return officerRolesAreMultiValue === false
+    ? ['delimited', 'plain', 'array', 'single']
+    : ['array', 'delimited', 'plain', 'single']
+}
+
+function roleChoice(role: UserRole): PrincipalOfficersRoleChoice {
+  return {
+    ...(officerRoleChoiceTemplate ?? {}),
+    Value: role,
   }
 }
 
-function officerFields(write: OfficerWrite): PrincipalOfficerWriteRecord {
+function officerFields(
+  write: OfficerWrite,
+  roleMode: RoleWriteMode = 'single',
+): PrincipalOfficerWriteRecord {
   const schemeCodes = write.schemes
     .map((scheme) => scheme.title || scheme.name)
     .join('; ')
@@ -738,19 +1112,42 @@ function officerFields(write: OfficerWrite): PrincipalOfficerWriteRecord {
       'The selected scheme assignments exceed the SharePoint 255-character limit.',
     )
   }
-  return {
+
+  const roles = write.roles.filter((role) => role !== 'Employee')
+  const fields: PrincipalOfficerWriteRecord = {
     Title: write.name,
     fullname: write.name,
     email: write.email,
     contactno: write.phone,
-    PrincipalOfficersRole: {
-      ...officerRoleChoiceTemplate,
-      Value: write.role,
-    },
     status: write.status,
     schemecode: schemeCodes,
     schemename: schemeNames,
   }
+
+  if (roles.length > 0) {
+    if (roleMode === 'array') {
+      fields.PrincipalOfficersRole = roles.map(roleChoice)
+    } else if (roleMode === 'delimited') {
+      fields.PrincipalOfficersRole = {
+        ...(officerRoleChoiceTemplate ?? {}),
+        Value: roles.join('; '),
+      }
+    } else if (roleMode === 'plain') {
+      fields.PrincipalOfficersRole = roles.join('; ')
+    } else if (roleMode === 'single') {
+      fields.PrincipalOfficersRole = roleChoice(roles[0])
+    }
+  }
+
+  return fields
+}
+
+function sameRoleSet(left: UserRole[], right: UserRole[]): boolean {
+  const expected = new Set<UserRole>(
+    right.filter((role) => role !== 'Employee'),
+  )
+  if (left.length !== expected.size) return false
+  return left.every((role) => expected.has(role))
 }
 
 function verifyOfficerSchemes(
@@ -780,23 +1177,63 @@ async function readOfficerRecord(
 
 async function writeOfficerRecord(
   write: OfficerWrite,
-  operation: () => Promise<IOperationResult<PrincipalOfficersRead>>,
+  isCreate: boolean,
+  operation: (
+    fields: PrincipalOfficerWriteRecord,
+  ) => Promise<IOperationResult<PrincipalOfficersRead>>,
   fallbackMessage: string,
 ): Promise<OfficerWriteResult> {
-  const result = unwrap(await operation(), fallbackMessage)
-  const record = await readOfficerRecord(
-    result.ID === undefined ? '' : String(result.ID),
-    result,
-  )
-  verifyOfficerSchemes(record, write.schemes)
-  const rolesSaved =
-    write.role === 'Employee' ||
-    normalizeUserRole(record.PrincipalOfficersRole) === write.role
-  rolesColumnSupported = rolesSaved
-  return {
-    record,
-    rolesSaved,
+  const requestedRoles = [
+    ...new Set(write.roles.filter((role) => role !== 'Employee')),
+  ]
+  const modes = roleWriteModes(requestedRoles)
+  let lastError: unknown = null
+  let lastRecord: PrincipalOfficerRecord | null = null
+  let lastSavedRoles: UserRole[] = []
+
+  for (const mode of modes) {
+    const fields = officerFields(write, mode)
+    if (!isCreate) {
+      // Editing a system user must not change the SharePoint Title column.
+      // The editable display name lives in fullname; Title is left as-is.
+      delete fields.Title
+    }
+    const result = await operation(fields)
+    if (!result.success) {
+      lastError = result.error
+      continue
+    }
+
+    const record = await readOfficerRecord(
+      result.data.ID === undefined ? '' : String(result.data.ID),
+      result.data,
+    )
+    verifyOfficerSchemes(record, write.schemes)
+    const savedRoles = normalizeUserRoles(record.PrincipalOfficersRole)
+    lastRecord = record
+    lastSavedRoles = savedRoles
+
+    if (sameRoleSet(savedRoles, requestedRoles)) {
+      rolesColumnSupported =
+        requestedRoles.length === 0 || savedRoles.length > 0
+      return { record, rolesSaved: true }
+    }
+
+    if (isCreate) {
+      // Never create a second record just to retry the role format.
+      rolesColumnSupported =
+        savedRoles.length > 0 || requestedRoles.length === 0
+      return { record, rolesSaved: false }
+    }
   }
+
+  if (lastRecord) {
+    rolesColumnSupported =
+      lastSavedRoles.length > 0 || requestedRoles.length === 0
+    return { record: lastRecord, rolesSaved: false }
+  }
+
+  throw toError(lastError, fallbackMessage)
 }
 
 export async function createOfficerRecord(
@@ -804,7 +1241,11 @@ export async function createOfficerRecord(
 ): Promise<OfficerWriteResult> {
   return writeOfficerRecord(
     write,
-    () => PrincipalOfficersService.create(officerFields(write)),
+    true,
+    (fields) =>
+      PrincipalOfficersService.create(
+        fields as Omit<PrincipalOfficersWrite, 'ID'>,
+      ),
     'SharePoint could not create the principal officer.',
   )
 }
@@ -815,7 +1256,12 @@ export async function updateOfficerRecord(
 ): Promise<OfficerWriteResult> {
   return writeOfficerRecord(
     write,
-    () => PrincipalOfficersService.update(id, officerFields(write)),
+    false,
+    (fields) =>
+      PrincipalOfficersService.update(
+        id,
+        fields as Partial<Omit<PrincipalOfficersWrite, 'ID'>>,
+      ),
     'SharePoint could not update the principal officer.',
   )
 }
@@ -823,7 +1269,7 @@ export async function updateOfficerRecord(
 export async function assignOfficerSchemes(
   id: string,
   schemes: Scheme[],
-): Promise<PrincipalOfficersRead> {
+): Promise<PrincipalOfficerRecord> {
   const schemeCodes = schemes.map((scheme) => scheme.title || scheme.name).join('; ')
   const schemeNames = schemes.map((scheme) => scheme.schemeName || scheme.name).join('; ')
   if (schemeCodes.length > 255 || schemeNames.length > 255) {
@@ -850,7 +1296,7 @@ export async function assignOfficerSchemes(
 export async function setOfficerStatus(
   id: string,
   status: UserStatus,
-): Promise<PrincipalOfficersRead> {
+): Promise<PrincipalOfficerRecord> {
   const updated = unwrap(
     await PrincipalOfficersService.update(id, { status }),
     'SharePoint could not update the principal officer status.',

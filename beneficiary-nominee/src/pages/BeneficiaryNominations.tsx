@@ -26,6 +26,7 @@ import {
 } from '../lib/nominations'
 import { scopedBeneficiaries, scopedNominations } from '../lib/scope'
 import { isPdfDataUri, pdfDataUriToBlob } from '../lib/pdf'
+import { fetchNominationPdfDataUri } from '../data/sharepoint'
 import type { Nomination, NominationStatus } from '../data/types'
 
 function getSourceFileUrl(value: string): string {
@@ -94,6 +95,7 @@ export function BeneficiaryNominationsPage({ route }: { route: RouteState }) {
     title: string
   } | null>(null)
   const [pdfReady, setPdfReady] = useState(false)
+  const [pdfLoadingId, setPdfLoadingId] = useState<string | null>(null)
 
   const visibleNominations = scopedNominations(
     role,
@@ -143,12 +145,7 @@ export function BeneficiaryNominationsPage({ route }: { route: RouteState }) {
   })
   const pagination = usePagination(filtered.length)
 
-  const selected =
-    visibleNominations.find((item) => item.id === selectedId) ?? null
-  const selectedSourceFileUrl = selected
-    ? getSourceFileUrl(selected.sourceFileUrl)
-    : ''
-  const selectedPdfDataUri = selected ? getPdfDataUri(selected.pdfDataUri) : ''
+  const selected = visibleNominations.find((item) => item.id === selectedId) ?? null
   const selectedBeneficiaries = selected
     ? visibleBeneficiaries.filter(
         (item) =>
@@ -157,9 +154,6 @@ export function BeneficiaryNominationsPage({ route }: { route: RouteState }) {
           (item.memberItemId !== null &&
             String(item.memberItemId) === selected.id),
       )
-    : []
-  const selectedComments = selected
-    ? commentLines(selected.comments).slice().reverse()
     : []
   const canAct = selected
     ? canActOnNomination(role, selected.status) &&
@@ -310,9 +304,20 @@ export function BeneficiaryNominationsPage({ route }: { route: RouteState }) {
     }
   }
 
-  const viewForm = (nomination: Nomination) => {
+  const viewForm = async (nomination: Nomination) => {
     const url = getSourceFileUrl(nomination.sourceFileUrl)
-    const pdfDataUri = getPdfDataUri(nomination.pdfDataUri)
+    let pdfDataUri = ''
+    setPdfLoadingId(nomination.id)
+    try {
+      // Always read the PDF from SharePoint; do not reuse a cached data URI.
+      pdfDataUri = getPdfDataUri(
+        await fetchNominationPdfDataUri(nomination.id),
+      )
+    } catch {
+      pdfDataUri = ''
+    } finally {
+      setPdfLoadingId(null)
+    }
     if (!pdfDataUri && !url) {
       notify(
         'info',
@@ -453,7 +458,7 @@ export function BeneficiaryNominationsPage({ route }: { route: RouteState }) {
                   <th>Errors</th>
                   <th>First Endorser</th>
                   <th>Second Endorser</th>
-                  {queueStatus !== 'Pending PO' ? <th>Comments</th> : null}
+                  {queueStatus === 'Pending PA' ? <th>Comments</th> : null}
                   <th>Submission Date</th>
                   <th aria-label="Actions" />
                 </tr>
@@ -509,7 +514,7 @@ export function BeneficiaryNominationsPage({ route }: { route: RouteState }) {
                       </td>
                       <td>{nomination.endorsement1Name || '—'}</td>
                       <td>{nomination.endorsement2Name || '—'}</td>
-                      {queueStatus !== 'Pending PO' ? (
+                      {queueStatus === 'Pending PA' ? (
                         <td>
                           <span
                             className="cell-muted"
@@ -545,7 +550,7 @@ export function BeneficiaryNominationsPage({ route }: { route: RouteState }) {
                             title="Review PDF"
                             onClick={(event) => {
                               event.stopPropagation()
-                              viewForm(nomination)
+                              void viewForm(nomination)
                             }}
                           >
                             <Icon name="file-text" size={14} />
@@ -625,10 +630,12 @@ export function BeneficiaryNominationsPage({ route }: { route: RouteState }) {
         <Pagination
           page={pagination.page}
           pageCount={pagination.pageCount}
+          pageSize={pagination.pageSize}
           totalItems={filtered.length}
           start={pagination.start}
           end={pagination.end}
           onPageChange={pagination.setPage}
+          onPageSizeChange={pagination.setPageSize}
           itemLabel="nominations"
         />
       </section>
@@ -856,29 +863,6 @@ export function BeneficiaryNominationsPage({ route }: { route: RouteState }) {
             </section>
 
             <section className="drawer-section">
-              <p className="drawer-section-title">Comments</p>
-              {selectedComments.length ? (
-                <div className="workflow">
-                  {selectedComments.map((line, index) => (
-                    <div
-                      className="workflow-step"
-                      key={`${line}-${index}`}
-                    >
-                      <span className="workflow-marker">
-                        <Icon name="info" size={15} />
-                      </span>
-                      <div className="workflow-body">
-                        <p className="workflow-text">{line}</p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="help">No comments recorded yet.</p>
-              )}
-            </section>
-
-            <section className="drawer-section">
               <p className="drawer-section-title">Approval history</p>
               <div className="workflow">
                 {selected.approvalHistory.map((event) => (
@@ -917,27 +901,22 @@ export function BeneficiaryNominationsPage({ route }: { route: RouteState }) {
 
             <section className="drawer-section">
               <p className="drawer-section-title">Supporting document</p>
-              {selectedPdfDataUri || selectedSourceFileUrl ? (
-                <div className="supporting-document-actions">
-                  <p className="policy-summary-meta">
-                    Review the source PDF for this nomination.
-                  </p>
-                  <button
-                    type="button"
-                    className="button button-primary"
-                    onClick={() =>
-                      viewForm(selected)
-                    }
-                  >
-                    <Icon name="file-text" size={14} />
-                    Review PDF
-                  </button>
-                </div>
-              ) : (
+              <div className="supporting-document-actions">
                 <p className="policy-summary-meta">
-                  SharePoint source file URL is missing or invalid.
+                  Review the source PDF for this nomination.
                 </p>
-              )}
+                <button
+                  type="button"
+                  className="button button-primary"
+                  disabled={pdfLoadingId === selected.id}
+                  onClick={() => void viewForm(selected)}
+                >
+                  <Icon name="file-text" size={14} />
+                  {pdfLoadingId === selected.id
+                    ? 'Loading PDF…'
+                    : 'Review PDF'}
+                </button>
+              </div>
             </section>
 
             {rejecting ? (

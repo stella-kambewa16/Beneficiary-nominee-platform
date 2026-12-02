@@ -313,10 +313,12 @@ export function BeneficiariesPage() {
         <Pagination
           page={pagination.page}
           pageCount={pagination.pageCount}
+          pageSize={pagination.pageSize}
           totalItems={filtered.length}
           start={pagination.start}
           end={pagination.end}
           onPageChange={pagination.setPage}
+          onPageSizeChange={pagination.setPageSize}
           itemLabel="beneficiaries"
         />
       </section>

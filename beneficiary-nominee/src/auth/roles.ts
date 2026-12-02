@@ -41,6 +41,11 @@ export const assignableRoles: Role[] = roleOrder.filter(
   (role) => role !== 'Employee',
 )
 
+/** Human-readable list of roles, e.g. "Principal Officer, Adminstration". */
+export function roleListLabel(roles: Role[]): string {
+  return roles.length ? roles.join(', ') : 'Employee'
+}
+
 export const roleProfiles: Record<Role, RoleProfile> = {
   Employee: {
     role: 'Employee',

@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { Layout } from './components/Layout'
 import { AccessDenied } from './components/AccessDenied'
@@ -16,6 +16,7 @@ import { TasksPage } from './pages/Tasks'
 import { BeneficiaryNominationsPage } from './pages/BeneficiaryNominations'
 import { BeneficiariesPage } from './pages/Beneficiaries'
 import { ReportsPage } from './pages/Reports'
+import { AuditPage } from './pages/Audit'
 import { UserManagementPage } from './pages/UserManagement'
 import { SchemeManagementPage } from './pages/SchemeManagement'
 
@@ -39,6 +40,8 @@ function CurrentPage({ route }: { route: RouteState }) {
       return <BeneficiariesPage />
     case '/reports':
       return <ReportsPage />
+    case '/audit':
+      return <AuditPage />
     case '/users':
       return <UserManagementPage />
     case '/schemes':
@@ -95,7 +98,8 @@ function AuthGate({ children }: { children: ReactNode }) {
 function Shell() {
   const route = useRoute()
   const { role } = useAuth()
-  const { demoMode } = useData()
+  const { demoMode, refresh } = useData()
+  const lastPath = useRef(route.path)
   const navItem = findNavItem(route.path)
   const allowed =
     (!demoMode || (route.path !== '/users' && route.path !== '/schemes')) &&
@@ -109,6 +113,14 @@ function Shell() {
     const redirect = legacyRoutes[route.path]
     if (redirect) navigate(redirect)
   }, [route.path])
+
+  useEffect(() => {
+    // Every page change re-reads the SharePoint lists. Query-string updates
+    // (for example opening a nomination drawer) do not trigger a full reload.
+    if (lastPath.current === route.path) return
+    lastPath.current = route.path
+    void refresh()
+  }, [route.path, refresh])
 
   return (
     <Layout route={route}>

@@ -448,42 +448,6 @@ export function ReportsPage() {
         </div>
       </header>
 
-      <section className="panel print-hide">
-        <div className="panel-header">
-          <div className="panel-heading">
-            <h2 className="panel-title">Choose a report</h2>
-          </div>
-        </div>
-
-        <div className="action-grid">
-          {reports.map((report) => (
-            <button
-              type="button"
-              key={report.id}
-              className={`action-card${
-                reportId === report.id ? ' is-active' : ''
-              }`}
-              onClick={() => {
-                setReportId(report.id)
-                pagination.setPage(1)
-              }}
-            >
-              <span className="action-icon">
-                <Icon name={report.icon} size={17} />
-              </span>
-              <span className="action-copy">
-                <span className="action-title">{report.title}</span>
-              </span>
-              <Icon
-                name="chevron-right"
-                size={15}
-                className="action-arrow"
-              />
-            </button>
-          ))}
-        </div>
-      </section>
-
       <section className="panel">
         <div className="panel-header">
           <div className="panel-heading">
@@ -498,6 +462,26 @@ export function ReportsPage() {
         </div>
 
         <div className="toolbar" style={{ marginBottom: 16 }}>
+          <div className="field" style={{ minWidth: 220 }}>
+            <label className="label" htmlFor="report-type">
+              Report
+            </label>
+            <select
+              id="report-type"
+              className="select"
+              value={reportId}
+              onChange={(event) => {
+                setReportId(event.target.value as ReportId)
+                pagination.setPage(1)
+              }}
+            >
+              {reports.map((report) => (
+                <option key={report.id} value={report.id}>
+                  {report.title}
+                </option>
+              ))}
+            </select>
+          </div>
           <div className="field">
             <label className="label" htmlFor="report-from">
               From
@@ -639,10 +623,12 @@ export function ReportsPage() {
         <Pagination
           page={pagination.page}
           pageCount={pagination.pageCount}
+          pageSize={pagination.pageSize}
           totalItems={table.rows.length}
           start={pagination.start}
           end={pagination.end}
           onPageChange={pagination.setPage}
+          onPageSizeChange={pagination.setPageSize}
           itemLabel="rows"
         />
       </section>

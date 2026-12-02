@@ -79,6 +79,14 @@ const navItems: NavItem[] = [
     roles: allRoles,
   },
   {
+    path: '/audit',
+    label: 'Audit',
+    subtitle: 'Comment and audit trail recorded against nominations.',
+    icon: 'activity',
+    section: 'Workspace',
+    roles: allRoles,
+  },
+  {
     path: '/users',
     label: 'User Management',
     subtitle: 'Create, edit and disable system users.',

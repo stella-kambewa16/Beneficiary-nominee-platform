@@ -1,10 +1,10 @@
 {
   "version": "1.0",
-  "appId": "3edcd049-8812-4611-b89c-8ed0f2ace77a",
+  "appId": "54b267ea-9e08-463f-b922-a12a4e9d4af1",
   "appDisplayName": "Beneficiary nominee platform",
   "region": "prod",
   "appType": "CodeApp",
-  "environmentId": "4f635774-9023-eb2f-ae3a-15a86c533153",
+  "environmentId": "Default-30f51673-ff88-423e-bee3-3b57203338e7",
   "description": " ",
   "buildPath": "./dist",
   "buildEntryPoint": "index.html",
@@ -38,14 +38,6 @@
           }
         }
       }
-    },
-    "0d4431ea-70c7-4199-9c11-0b0b3953589a": {
-      "id": "/providers/Microsoft.PowerApps/apis/shared_office365",
-      "displayName": "Office 365 Outlook",
-      "dataSources": [
-        "office365"
-      ],
-      "dataSets": {}
     }
   },
   "databaseReferences": {}
